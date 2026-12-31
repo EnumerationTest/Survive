@@ -1,0 +1,36 @@
+name: android
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract the project
+        run: unzip -q survivor-prototype.zip -d src
+      - name: Install Blood 0.0.28
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/v0.0.28/tools/install/install.sh -o "$RUNNER_TEMP/install.sh"
+          sh "$RUNNER_TEMP/install.sh" --version 0.0.28
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Check and test
+        working-directory: src
+        run: |
+          blood --version
+          blood check
+          blood test
+      - name: Build the native library
+        working-directory: src
+        run: blood build game.app.main --target android-arm64 --emit cdylib -o "$RUNNER_TEMP/libsurvivor.so"
+      - name: Package the APK
+        working-directory: src
+        run: |
+          tools_dir=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          export PATH="$tools_dir:$PATH"
+          export ANDROID_JAR=$(ls -d "$ANDROID_HOME"/platforms/android-3*/android.jar | sort -V | tail -1)
+          sh tools/package-apk.sh "$RUNNER_TEMP/libsurvivor.so" survivor-debug.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: survivor-debug-apk
+          path: src/survivor-debug.apk

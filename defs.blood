@@ -1,0 +1,37 @@
+/// Data-driven definitions. Add a monster or weapon here; combat code does not change.
+namespace game.defs
+
+/// Distances are in field units (the battlefield is 1000 wide), times in 1/60 s ticks.
+@derive(Copy)
+pub struct MonsterDef {
+    pub hp: u64
+    pub damage: u64
+    pub defense: u64
+    pub speed: u64
+    pub reach: u64
+    pub attack_ticks: u64
+    pub coins: u64
+    pub xp: u64
+}
+
+@derive(Copy)
+pub struct WeaponDef {
+    pub damage: u64
+    pub cooldown_ticks: u64
+    pub range: u64
+}
+
+@derive(Copy, Eq)
+pub enum Kind { Ghoul, Hound }
+
+pub fn monster(k: game.defs.Kind) -> game.defs.MonsterDef {
+    match k {
+        .Ghoul => game.defs.MonsterDef { hp: 30, damage: 6, defense: 0, speed: 2, reach: 60, attack_ticks: 60, coins: 1, xp: 2 }
+        .Hound => game.defs.MonsterDef { hp: 18, damage: 4, defense: 0, speed: 4, reach: 50, attack_ticks: 45, coins: 1, xp: 2 }
+    }
+}
+
+/// The starting pistol.
+pub fn pistol() -> game.defs.WeaponDef {
+    game.defs.WeaponDef { damage: 10, cooldown_ticks: 30, range: 700 }
+}

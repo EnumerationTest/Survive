@@ -1,0 +1,204 @@
+/// Combat rules. Deterministic, fixed 60 Hz step, no drawing or I/O.
+namespace game.sim
+
+pub const FIELD: u64 = 1000
+pub const MAX_LIVE: u64 = 32
+pub const BASE_HP: u64 = 100
+pub const START_COINS: u64 = 1
+
+@derive(Copy, Eq)
+pub enum Phase { Ready, Fighting, Cleared }
+
+/// What happened during a step, for sound and effects. Bit flags.
+pub const EV_SHOT: u32 = 1
+pub const EV_HIT: u32 = 2
+pub const EV_KILL: u32 = 4
+pub const EV_HURT: u32 = 8
+pub const EV_DIED: u32 = 16
+pub const EV_CLEARED: u32 = 32
+
+/// A slot in the fixed monster pool; `alive == false` means free.
+@derive(Copy)
+pub struct Monster {
+    pub alive: bool = false
+    pub kind: game.defs.Kind = .Ghoul
+    pub x: u64 = 0
+    pub hp: u64 = 0
+    pub max_hp: u64 = 0
+    pub cooldown: u64 = 0
+}
+
+/// Progress that survives death and is written to disk.
+@derive(Copy, Eq)
+pub struct Progress {
+    pub wave: u64 = 1
+    pub coins: u64 = 1
+    pub xp: u64 = 0
+    pub damage_level: u64 = 0
+}
+
+pub struct State {
+    pub progress: game.sim.Progress
+    pub phase: game.sim.Phase = .Ready
+    pub hp: u64 = 100
+    pub monsters: Vec<game.sim.Monster>
+    pub to_spawn: u64 = 0
+    pub spawned: u64 = 0
+    pub spawn_wait: u64 = 0
+    pub shot_wait: u64 = 0
+    pub shot_flash: u64 = 0
+    pub target_x: u64 = 0
+    pub restarted: bool = false
+}
+
+pub fn new(progress: game.sim.Progress) -> game.sim.State {
+    game.sim.State { progress, monsters: Vec.filled(MAX_LIVE, game.sim.Monster {}) }
+}
+
+pub fn wave_size(wave: u64) -> u64 {
+    std.num.min<u64>(4 + wave, 60)
+}
+
+/// Linear health growth: +15% of base per wave.
+pub fn scaled_hp(base: u64, wave: u64) -> u64 {
+    base + base * 15 * (wave - 1) / 100
+}
+
+pub fn weapon_damage(p: game.sim.Progress) -> u64 {
+    game.defs.pistol().damage + 2 * p.damage_level
+}
+
+pub fn upgrade_cost(p: game.sim.Progress) -> u64 {
+    2 + 3 * p.damage_level
+}
+
+/// Buys one damage level between waves. Returns false if unaffordable or mid-fight.
+pub fn buy_damage(mut s: game.sim.State) -> bool {
+    let cost = game.sim.upgrade_cost(s.progress)
+    if s.phase == .Fighting || s.progress.coins < cost { return false }
+    s.progress.coins -= cost
+    s.progress.damage_level += 1
+    true
+}
+
+pub fn start_wave(mut s: game.sim.State) {
+    if s.phase == .Fighting { return }
+    s.clear_field()
+    s.phase = .Fighting
+    s.restarted = false
+    s.to_spawn = game.sim.wave_size(s.progress.wave)
+}
+
+pub fn State.clear_field(mut s: game.sim.State) {
+    for i in 0..MAX_LIVE { s.monsters[i] = game.sim.Monster {} }
+    s.hp = BASE_HP
+    s.spawned = 0
+    s.spawn_wait = 0
+    s.shot_wait = 0
+    s.shot_flash = 0
+    s.to_spawn = 0
+}
+
+pub fn living(s: game.sim.State) -> u64 {
+    let n: u64 = 0
+    for m in s.monsters { if m.alive { n += 1 } }
+    n
+}
+
+pub fn spawn(mut s: game.sim.State, kind: game.defs.Kind) -> bool {
+    let d = game.defs.monster(kind)
+    let hp = game.sim.scaled_hp(d.hp, s.progress.wave)
+    for i in 0..MAX_LIVE {
+        if !s.monsters[i].alive {
+            s.monsters[i] = game.sim.Monster { alive: true, kind, x: FIELD, hp, max_hp: hp, cooldown: 0 }
+            return true
+        }
+    }
+    false
+}
+
+/// Advances one tick and returns the EV_* flags raised.
+pub fn step(mut s: game.sim.State) -> u32 {
+    if s.phase != .Fighting { return 0 }
+    let events: u32 = 0
+
+    if s.spawn_wait > 0 { s.spawn_wait -= 1 }
+    if s.to_spawn > 0 && s.spawn_wait == 0 {
+        let kind: game.defs.Kind = if s.spawned % 4 == 3 { .Hound } else { .Ghoul }
+        if game.sim.spawn(mut s, kind) {
+            s.to_spawn -= 1
+            s.spawned += 1
+            s.spawn_wait = 45
+        }
+    }
+
+    // Move, then attack once in reach.
+    for i in 0..MAX_LIVE {
+        let m = s.monsters[i]
+        if !m.alive { continue }
+        let d = game.defs.monster(m.kind)
+        if m.x > d.reach {
+            m.x = if m.x - d.reach > d.speed { m.x - d.speed } else { d.reach }
+        } else if m.cooldown == 0 {
+            m.cooldown = d.attack_ticks
+            s.hp = if s.hp > d.damage { s.hp - d.damage } else { 0 }
+            events = events | EV_HURT
+        }
+        if m.cooldown > 0 { m.cooldown -= 1 }
+        s.monsters[i] = m
+    }
+
+    if s.hp == 0 {
+        // Restart the same wave. Coins and XP already earned are kept.
+        s.clear_field()
+        s.phase = .Ready
+        s.restarted = true
+        return events | EV_DIED
+    }
+
+    // Auto-attack: the nearest monster within range.
+    if s.shot_flash > 0 { s.shot_flash -= 1 }
+    if s.shot_wait > 0 { s.shot_wait -= 1 }
+    if s.shot_wait == 0 {
+        let w = game.defs.pistol()
+        let found = false
+        let best: u64 = 0
+        let best_x: u64 = w.range + 1
+        for i in 0..MAX_LIVE {
+            let m = s.monsters[i]
+            if m.alive && m.x < best_x {
+                found = true
+                best = i
+                best_x = m.x
+            }
+        }
+        if found {
+            let m = s.monsters[best]
+            let d = game.defs.monster(m.kind)
+            let raw = game.sim.weapon_damage(s.progress)
+            let dealt: u64 = if raw > d.defense { raw - d.defense } else { 1 }
+            s.shot_wait = w.cooldown_ticks
+            s.shot_flash = 6
+            s.target_x = m.x
+            events = events | EV_SHOT | EV_HIT
+            if dealt >= m.hp {
+                m.alive = false
+                m.hp = 0
+                s.progress.coins += d.coins
+                s.progress.xp += d.xp
+                events = events | EV_KILL
+            } else {
+                m.hp -= dealt
+            }
+            s.monsters[best] = m
+        }
+    }
+
+    if s.to_spawn == 0 && game.sim.living(s) == 0 {
+        s.phase = .Cleared
+        s.progress.coins += s.progress.wave
+        s.progress.wave += 1
+        events = events | EV_CLEARED
+    }
+    events
+}

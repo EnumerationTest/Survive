@@ -1,0 +1,108 @@
+/// Exports called by the Android native host (see native/AndroidApp.h).
+namespace game.android
+
+priv const STEP_NS: u64 = 16666667
+priv const EV_TICK: u32 = 1
+priv const EV_BLUR: u32 = 12
+
+extern service Audio {
+    fn load(cue: u32, pcm: [u8]) = "survivor_audio_load";
+    fn play(cue: u32) = "survivor_audio_play";
+    fn stop() = "survivor_audio_stop";
+}
+
+struct Game {
+    app: game.view.App
+    surface: ui.android.Surface<game.view.Msg>
+    last_ns: u64 = 0
+    pending_ns: u64 = 0
+}
+
+priv fn cue_events(ev: u32) needs { game.android.Audio } {
+    if (ev & game.sim.EV_SHOT) != 0 { game.android.Audio.play(0) }
+    if (ev & game.sim.EV_KILL) != 0 { game.android.Audio.play(1) }
+    if (ev & game.sim.EV_HURT) != 0 { game.android.Audio.play(2) }
+}
+
+/// Writes changed progress. A failed write stays dirty and is retried.
+priv fn save(mut g: game.android.Game) needs { std.sys.Fs } {
+    if !g.app.dirty { return }
+    let ok = true
+    game.save.store(g.app.sim.progress) catch {
+        std.sys.IoError { } => { ok = false }
+    }
+    if ok { g.app.dirty = false }
+}
+
+@export("blood_android_open")
+pub fn open(snapshot: [u8]) -> u64 {
+    let _ = snapshot
+    provide { std.sys.SystemFs, game.android.Audio } {
+        game.android.Audio.load(0, game.sound.synth(.Shot).view_of())
+        game.android.Audio.load(1, game.sound.synth(.Kill).view_of())
+        game.android.Audio.load(2, game.sound.synth(.Hurt).view_of())
+        let g = game.android.Game {
+            app: game.view.App.new(game.save.load())
+            surface: ui.android.Surface.new<game.view.Msg>(64, .Dark)
+        }
+        match std.hot.try_box_new(move g) {
+            .Ok(handle) => handle
+            .Err(_) => 0
+        }
+    }
+}
+
+@export("blood_android_close")
+pub fn close(handle: u64) -> bool {
+    provide { game.android.Audio } { game.android.Audio.stop() }
+    std.hot.try_box_drop<game.android.Game>(handle)
+}
+
+@export("blood_android_event")
+pub fn event(
+    handle: u64, kind: u32, mods: u32, a: i32, b: i32, now_ns: u64, reduce_motion: bool, text: [u8],
+) -> u32 {
+    let _ = reduce_motion
+    let _ = text
+    let reply = std.hot.try_with_box_mut<game.android.Game, u32>(handle) { mut g =>
+        provide { std.sys.SystemFs, ui.WindowHost, game.android.Audio } {
+            if kind == EV_TICK {
+                // Fixed 60 Hz simulation; at most five catch-up steps after a stall.
+                if g.last_ns != 0 && now_ns > g.last_ns && g.app.sim.phase == .Fighting {
+                    g.pending_ns += std.num.min<u64>(now_ns - g.last_ns, STEP_NS * 5)
+                }
+                g.last_ns = now_ns
+                let events: u32 = 0
+                let stepped = false
+                while g.pending_ns >= STEP_NS {
+                    g.pending_ns -= STEP_NS
+                    events = events | g.app.tick()
+                    stepped = true
+                }
+                cue_events(events)
+                if stepped { g.surface.inner.window.invalidate() }
+            }
+            let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
+            ui.android.route_with(mut g.surface.inner.window, mut g.app, ev, game.view.draw, game.view.on)
+            if kind == EV_TICK {
+                g.surface.frame_with(g.app, handle, |s, mut v| { game.view.draw(s, mut v) })
+            }
+            if kind == EV_BLUR {
+                game.android.Audio.stop()
+                g.last_ns = 0
+            }
+            save(mut g)
+            let flags = g.surface.requests(0, false)
+            if g.app.sim.phase == .Fighting { flags | ui.android.REQ_WANTS_FRAME } else { flags }
+        }
+    }
+    reply ?? 0
+}
+
+/// Progress lives in the save file, so there is no instance-state snapshot.
+@export("blood_android_snapshot")
+pub fn snapshot(handle: u64, mut out: [u8]) -> u64 {
+    let _ = handle
+    let _ = out
+    0
+}

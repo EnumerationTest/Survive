@@ -1,0 +1,15 @@
+/// Post-apocalyptic monster defense: feasibility and core-combat prototype.
+Package {
+    name: "game"
+    version: "0.1.0"
+    entry: "game.app.main"
+    deps: [Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }, Dep { name: "ui.android", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }, Dep { name: "ui.tokens", source: .Blood }]
+    ffi: .Some { value: Ffi {
+        symbols: ["blood_android_*", "survivor_*"]
+        common: Link {
+            c_sources: ["native/a_native_activity.c", "native/a_bootstrap_android.c", "native/a_text_android.c", "native/a_text_atlas_android.c", "native/a_vulkan_android.c", "native/a_vulkan_text_android.c", "native/survivor_android.c"]
+            include_dirs: ["native", "native/ui", "native/ui/android/host"]
+            c_flags: ["-std=c23"]
+        }
+    } }
+}

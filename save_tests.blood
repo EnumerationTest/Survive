@@ -1,0 +1,52 @@
+namespace game.save_tests
+
+priv fn sample(wave: u64) -> game.sim.Progress {
+    game.sim.Progress { wave, coins: 25, xp: 40, damage_level: 3 }
+}
+
+test "encode then decode keeps every field" {
+    assert game.save.decode(game.save.encode(sample(7)))? == sample(7)
+}
+
+test "edited or truncated saves are rejected" {
+    let good = game.save.encode(sample(7))
+    for bad in ["", "garbage", "SV1 7 999999 40 3 1\n", good.replace(" 25 ", " 26 ")] {
+        let rejected = false
+        let _ = game.save.decode(bad) catch {
+            Malformed { } => {
+                rejected = true
+                game.sim.Progress {}
+            }
+        }
+        assert rejected
+    }
+}
+
+test "no save starts a new game" {
+    provide { std.sys.MemFs } {
+        let l = game.save.load()
+        assert l.source == .Fresh && l.progress == game.sim.Progress {}
+    }
+}
+
+test "a corrupted save falls back to the backup" {
+    provide { std.sys.MemFs } {
+        game.save.store(sample(1))?
+        game.save.store(sample(2))?
+        assert game.save.load().progress.wave == 2
+        std.sys.write_text(game.save.PATH, "SV1 2 25")?
+        let l = game.save.load()
+        assert l.source == .Backup && l.progress.wave == 1
+    }
+}
+
+test "saving over a corrupted file never replaces the good backup with it" {
+    provide { std.sys.MemFs } {
+        game.save.store(sample(1))?
+        game.save.store(sample(2))?
+        std.sys.write_text(game.save.PATH, "junk")?
+        game.save.store(sample(3))?
+        std.sys.write_text(game.save.PATH, "junk")?
+        assert game.save.load().progress.wave == 1
+    }
+}

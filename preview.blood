@@ -1,0 +1,31 @@
+/// Desktop tool: writes the battlefield mid-fight as SVG, from the same shape data the app draws.
+namespace game.preview
+
+priv fn hex(rgb: u32) -> str {
+    let digits = "0123456789abcdef"
+    let out: str = "#"
+    loop (shift: u32 = 20) {
+        let d = ((rgb >> shift) % 16).to_u64()
+        out.push(digits[d..d + 1])
+        if shift == 0 { break }
+        continue(shift - 4)
+    }
+    out
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let app = game.view.App.new(game.save.Loaded { progress: game.sim.Progress { wave: 4 }, source: .Fresh })
+    game.sim.start_wave(mut app.sim)
+    let ticks: u64 = 0
+    // Stop on a shot with several monsters on screen.
+    while ticks < 3000 && !(ticks > 250 && game.sim.living(app.sim) >= 4 && app.sim.shot_flash == 6) {
+        let _ = app.tick()
+        ticks += 1
+    }
+    let svg: str = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1000 900' width='1000' height='900'>\n"
+    for t in app.tris {
+        svg.push("<polygon points='${t.ax},${t.ay} ${t.bx},${t.by} ${t.cx},${t.cy}' fill='${hex(t.rgb)}' stroke='${hex(t.rgb)}' stroke-width='0.6'/>\n")
+    }
+    svg.push("</svg>\n")
+    std.sys.Stdio.write_out(svg)?
+}

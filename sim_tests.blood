@@ -1,0 +1,69 @@
+namespace game.sim_tests
+
+priv fn run_wave(mut s: game.sim.State) -> u32 {
+    game.sim.start_wave(mut s)
+    let seen: u32 = 0
+    for _ in 0..20000u64 {
+        seen = seen | game.sim.step(mut s)
+        if s.phase != .Fighting { break }
+    }
+    seen
+}
+
+test "a new player starts with one coin on wave one" {
+    let s = game.sim.new(game.sim.Progress {})
+    assert s.progress.wave == 1 && s.progress.coins == 1 && s.phase == .Ready
+}
+
+test "wave one is won automatically and pays out" {
+    let s = game.sim.new(game.sim.Progress {})
+    let seen = run_wave(mut s)
+    assert s.phase == .Cleared
+    assert (seen & game.sim.EV_SHOT) != 0 && (seen & game.sim.EV_KILL) != 0
+    assert s.progress.wave == 2
+    assert s.progress.coins == 1 + game.sim.wave_size(1) + 1
+}
+
+test "monsters spawn on the right and walk left" {
+    let s = game.sim.new(game.sim.Progress {})
+    game.sim.start_wave(mut s)
+    let _ = game.sim.step(mut s)
+    let first = s.monsters[0]
+    assert first.alive && first.x == game.sim.FIELD - 2
+}
+
+test "death restarts the same wave and keeps rewards and upgrades" {
+    let p = game.sim.Progress { wave: 40, coins: 9, xp: 5, damage_level: 1 }
+    let s = game.sim.new(p)
+    let seen = run_wave(mut s)
+    assert (seen & game.sim.EV_DIED) != 0
+    assert s.restarted && s.phase == .Ready
+    assert s.progress.wave == 40 && s.progress.damage_level == 1
+    assert s.progress.coins >= 9 && s.progress.xp >= 5
+    assert s.hp == game.sim.BASE_HP && game.sim.living(s) == 0
+}
+
+test "damage upgrade costs coins and cannot overspend" {
+    let s = game.sim.new(game.sim.Progress {})
+    assert !game.sim.buy_damage(mut s)
+    s.progress.coins = 2
+    assert game.sim.buy_damage(mut s)
+    assert s.progress.coins == 0 && s.progress.damage_level == 1
+    assert game.sim.weapon_damage(s.progress) == 12
+}
+
+test "the monster pool never exceeds its capacity" {
+    let s = game.sim.new(game.sim.Progress {})
+    for _ in 0..game.sim.MAX_LIVE { assert game.sim.spawn(mut s, .Ghoul) }
+    assert !game.sim.spawn(mut s, .Ghoul)
+    assert game.sim.living(s) == game.sim.MAX_LIVE
+}
+
+test "stepping a full field does not allocate" {
+    let s = game.sim.new(game.sim.Progress {})
+    game.sim.start_wave(mut s)
+    for _ in 0..game.sim.MAX_LIVE { let _ = game.sim.spawn(mut s, .Hound) }
+    let before = std.perf.heap_allocs()
+    for _ in 0..600u64 { let _ = game.sim.step(mut s) }
+    assert std.perf.heap_allocs() == before
+}

@@ -1,0 +1,87 @@
+/// Portrait screen, input messages and the app model.
+namespace game.view
+
+@derive(Copy, Eq)
+pub enum Msg { Start, Upgrade }
+
+pub struct App {
+    pub sim: game.sim.State
+    pub tris: Vec<game.art.Tri>
+    /// Set when progress changed and should be written.
+    pub dirty: bool = false
+    pub recovered: bool = false
+}
+
+pub fn App.new(l: game.save.Loaded) -> game.view.App {
+    let a = game.view.App {
+        sim: game.sim.new(l.progress)
+        tris: Vec.with_capacity(1024)
+        recovered: l.source == .Backup
+    }
+    game.art.build(a.sim, mut a.tris)
+    move a
+}
+
+/// Advances the fight by one fixed step and returns sim events.
+pub fn App.tick(mut a: game.view.App) -> u32 {
+    let ev = game.sim.step(mut a.sim)
+    if (ev & (game.sim.EV_CLEARED | game.sim.EV_DIED)) != 0 { a.dirty = true }
+    game.art.build(a.sim, mut a.tris)
+    ev
+}
+
+pub fn on(mut a: game.view.App, move msg: game.view.Msg, move cmds: ui.Cmds<game.view.Msg>) -> ui.Cmds<game.view.Msg> {
+    match msg {
+        .Start => game.sim.start_wave(mut a.sim)
+        .Upgrade => if game.sim.buy_damage(mut a.sim) { a.dirty = true }
+    }
+    game.art.build(a.sim, mut a.tris)
+    move cmds
+}
+
+priv fn color(rgb: u32) -> ui.Color {
+    ui.Color.srgb(((rgb >> 16) % 256).to_u8(), ((rgb >> 8) % 256).to_u8(), (rgb % 256).to_u8(), 1.0)
+}
+
+priv fn paint(tris: [game.art.Tri], scale: f32, mut c: ui.canvas.Ctx) {
+    for t in tris {
+        c.tri_solid(
+            ui.canvas.Pt.new(t.ax * scale, t.ay * scale),
+            ui.canvas.Pt.new(t.bx * scale, t.by * scale),
+            ui.canvas.Pt.new(t.cx * scale, t.cy * scale),
+            color(t.rgb), 0u32,
+        )
+    }
+}
+
+priv fn headline(a: game.view.App) -> str {
+    if a.sim.phase == .Fighting { return "Hold the line" }
+    if a.sim.restarted { return "You fell. Same wave again; rewards kept." }
+    if a.sim.phase == .Cleared { return "Wave cleared!" }
+    if a.recovered { return "Save was damaged. Backup restored." }
+    "Monsters are coming."
+}
+
+pub fn draw(a: game.view.App, mut v: ui.View<game.view.Msg>) {
+    let root = v.style(ui.Style { bg: .Some(color(0x17151cu32)), pad: ui.Insets.all(16.0) })
+    let big = v.style(ui.Style { color: .Some(color(0xf2e9d8u32)), font: ui.Font.sized(22.0, ui.FACE_SEMIBOLD) })
+    let text = v.style(ui.Style { color: .Some(color(0xf2e9d8u32)), font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD) })
+    let button = v.style(ui.Style { bg: .Some(color(0x8a5a2bu32)), color: .Some(color(0xffffffu32)), radius: 10.0, pad: ui.Insets.all(14.0) })
+    let p = a.sim.progress
+    let cost = game.sim.upgrade_cost(p)
+    v.col("root", ui.Box { h: .Fill, gap: 12.0, style: root }) { mut v =>
+        v.row("top", ui.Box { align: .Center }) { mut v =>
+            v.text("wave", "WAVE ${p.wave}", big)
+            v.space()
+            v.text("coins", "Coins ${p.coins}", big)
+        }
+        v.text("stats", "HP ${a.sim.hp}/${game.sim.BASE_HP}   XP ${p.xp}   Pistol ${game.sim.weapon_damage(p)}", text)
+        // 328 dp wide fits a 360 dp phone with 16 dp padding.
+        v.canvas("field", ui.Size { w: 328.0, h: 328.0 * game.art.HEIGHT / game.art.WIDTH }, |mut c, _| {
+            paint(a.tris.view_of(), 328.0 / game.art.WIDTH, mut c)
+        })
+        v.text("msg", headline(a), text)
+        v.button_styled("start", if a.sim.phase == .Fighting { "Fighting..." } else { "Start wave" }, button, .Start)
+        v.button_styled("upgrade", "Damage +2  (${cost} coins)", button, .Upgrade)
+    }
+}

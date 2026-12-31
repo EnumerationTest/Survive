@@ -1,0 +1,84 @@
+/// Local save with checksum, validation and one backup.
+/// The checksum catches corruption and casual editing; it is not tamper-proof security.
+namespace game.save
+
+pub const PATH: str = "save.dat"
+pub const BACKUP: str = "save.bak"
+priv const TEMP: str = "save.tmp"
+priv const LIMIT: u64 = 1000000000
+
+@derive(Copy, Eq)
+pub enum Source { Main, Backup, Fresh }
+
+@derive(Copy)
+pub struct Loaded {
+    pub progress: game.sim.Progress
+    pub source: game.save.Source
+}
+
+@overflow(wrap)
+priv fn checksum(s: str) -> u64 {
+    let h: u64 = 0xcbf29ce484222325
+    for i in 0..s.len() {
+        h = (h ^ s.byte(i).to_u64()) * 0x100000001b3
+    }
+    h
+}
+
+priv fn body(p: game.sim.Progress) -> str {
+    "SV1 ${p.wave} ${p.coins} ${p.xp} ${p.damage_level}"
+}
+
+pub fn encode(p: game.sim.Progress) -> str {
+    let b = body(p)
+    "$b ${checksum(b)}\n"
+}
+
+priv fn field(text: str) -> u64 fails { std.Malformed } {
+    let n: u64 = std.num.parse_u64(text) catch {
+        Malformed { } => fail std.Malformed { at: 0 }
+        std.Overflow { } => fail std.Malformed { at: 0 }
+    }
+    n
+}
+
+pub fn decode(text: str) -> game.sim.Progress fails { std.Malformed } {
+    let parts = text.trim().split(" ")
+    if parts.len() != 6 || parts[0] != "SV1" { fail std.Malformed { at: 0 } }
+    let p = game.sim.Progress {
+        wave: field(parts[1])?
+        coins: field(parts[2])?
+        xp: field(parts[3])?
+        damage_level: field(parts[4])?
+    }
+    if game.save.encode(p).trim() != text.trim() { fail std.Malformed { at: 0 } }
+    if p.wave == 0 || p.wave > 100000 || p.coins > LIMIT || p.xp > LIMIT || p.damage_level > 100000 {
+        fail std.Malformed { at: 0 }
+    }
+    p
+}
+
+priv fn read(path: str) -> Option<game.sim.Progress> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { } => return .None
+        Malformed { } => return .None
+    }
+    let p = game.save.decode(text) catch {
+        Malformed { } => return .None
+    }
+    .Some(p)
+}
+
+/// Writes a temporary file, keeps the previous good save as backup, then renames into place.
+pub fn store(p: game.sim.Progress) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text(TEMP, game.save.encode(p))?
+    if read(PATH).is_some() { std.sys.Fs.rename(PATH, BACKUP)? }
+    std.sys.Fs.rename(TEMP, PATH)?
+}
+
+/// Never fails: falls back to the backup, then to a new game.
+pub fn load() -> game.save.Loaded needs { std.sys.Fs } {
+    if read(PATH) is .Some(p) { return game.save.Loaded { progress: p, source: .Main } }
+    if read(BACKUP) is .Some(p) { return game.save.Loaded { progress: p, source: .Backup } }
+    game.save.Loaded { progress: game.sim.Progress {}, source: .Fresh }
+}

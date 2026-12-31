@@ -1,0 +1,13 @@
+/// Desktop entry point: plays one wave headlessly and prints the result.
+namespace game.app
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let s = game.sim.new(game.sim.Progress {})
+    game.sim.start_wave(mut s)
+    let ticks: u64 = 0
+    while s.phase == .Fighting && ticks < 100000 {
+        let _ = game.sim.step(mut s)
+        ticks += 1
+    }
+    std.sys.Stdio.write_out("ticks=${ticks} hp=${s.hp} coins=${s.progress.coins} next_wave=${s.progress.wave}\n")?
+}

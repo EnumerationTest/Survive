@@ -1,0 +1,99 @@
+/// Turns combat state into flat triangles in field coordinates (1000 wide, 900 tall).
+/// No UI dependency, so it can be tested and previewed on its own.
+namespace game.art
+
+pub const WIDTH: f32 = 1000.0
+pub const HEIGHT: f32 = 900.0
+pub const GROUND: f32 = 700.0
+
+@derive(Copy)
+pub struct Tri {
+    pub ax: f32
+    pub ay: f32
+    pub bx: f32
+    pub by: f32
+    pub cx: f32
+    pub cy: f32
+    /// 0xRRGGBB
+    pub rgb: u32
+}
+
+priv fn tri(mut out: Vec<game.art.Tri>, ax: f32, ay: f32, bx: f32, by: f32, cx: f32, cy: f32, rgb: u32) {
+    out.push(game.art.Tri { ax, ay, bx, by, cx, cy, rgb })
+}
+
+priv fn rect(mut out: Vec<game.art.Tri>, x: f32, y: f32, w: f32, h: f32, rgb: u32) {
+    tri(mut out, x, y, x + w, y, x + w, y + h, rgb)
+    tri(mut out, x, y, x + w, y + h, x, y + h, rgb)
+}
+
+priv fn background(mut out: Vec<game.art.Tri>) {
+    rect(mut out, 0.0, 0.0, WIDTH, HEIGHT, 0x2b2430u32)
+    rect(mut out, 0.0, 420.0, WIDTH, 280.0, 0x4a3437u32)
+    // Ruined towers with broken roofs.
+    for i in 0..6u64 {
+        let x = 30.0 + i.to_f32() * 170.0
+        let h: f32 = if i % 2 == 0 { 330.0 } else { 230.0 }
+        rect(mut out, x, GROUND - h, 110.0, h, 0x1c1a22u32)
+        tri(mut out, x, GROUND - h, x + 45.0, GROUND - h - 50.0, x + 70.0, GROUND - h, 0x1c1a22u32)
+        for row in 0..3u64 {
+            rect(mut out, x + 20.0, GROUND - h + 30.0 + row.to_f32() * 60.0, 22.0, 26.0, 0x6b5340u32)
+            rect(mut out, x + 68.0, GROUND - h + 30.0 + row.to_f32() * 60.0, 22.0, 26.0, 0x141218u32)
+        }
+    }
+    rect(mut out, 0.0, GROUND, WIDTH, HEIGHT - GROUND, 0x3a3a3fu32)
+    rect(mut out, 0.0, GROUND, WIDTH, 12.0, 0x5c5a58u32)
+    for i in 0..6u64 { rect(mut out, 40.0 + i.to_f32() * 180.0, 800.0, 80.0, 10.0, 0x8a7a4cu32) }
+}
+
+priv fn survivor(mut out: Vec<game.art.Tri>, shooting: bool) {
+    rect(mut out, 45.0, 640.0, 22.0, 60.0, 0x34405au32)
+    rect(mut out, 80.0, 640.0, 22.0, 60.0, 0x34405au32)
+    rect(mut out, 38.0, 560.0, 72.0, 90.0, 0x6f7f4au32)
+    rect(mut out, 52.0, 505.0, 46.0, 52.0, 0xd9a679u32)
+    rect(mut out, 48.0, 495.0, 54.0, 20.0, 0x8c2f2fu32)
+    rect(mut out, 90.0, 590.0, 62.0, 16.0, 0x1a1a1au32)
+    if shooting {
+        tri(mut out, 152.0, 578.0, 195.0, 598.0, 152.0, 618.0, 0xffd54au32)
+    }
+}
+
+priv fn monster(mut out: Vec<game.art.Tri>, m: game.sim.Monster) {
+    // Field position 0 is the survivor's front line.
+    let x = 110.0 + m.x.to_f32() * 0.89
+    let top: f32 = match m.kind {
+        .Ghoul => {
+            rect(mut out, x + 8.0, 645.0, 16.0, 55.0, 0x4f6b3au32)
+            rect(mut out, x + 40.0, 645.0, 16.0, 55.0, 0x4f6b3au32)
+            rect(mut out, x, 565.0, 64.0, 90.0, 0x7ea35au32)
+            rect(mut out, x + 4.0, 525.0, 44.0, 44.0, 0x9cc070u32)
+            rect(mut out, x + 12.0, 540.0, 9.0, 9.0, 0xff3b30u32)
+            rect(mut out, x - 28.0, 585.0, 34.0, 13.0, 0x9cc070u32)
+            525.0
+        }
+        .Hound => {
+            rect(mut out, x + 8.0, 660.0, 12.0, 40.0, 0x7a3b2eu32)
+            rect(mut out, x + 62.0, 660.0, 12.0, 40.0, 0x7a3b2eu32)
+            rect(mut out, x, 630.0, 84.0, 40.0, 0xb5563cu32)
+            tri(mut out, x - 34.0, 652.0, x + 8.0, 612.0, x + 14.0, 662.0, 0xd0694au32)
+            tri(mut out, x - 2.0, 620.0, x + 8.0, 592.0, x + 18.0, 620.0, 0xd0694au32)
+            rect(mut out, x - 8.0, 636.0, 8.0, 8.0, 0xffe066u32)
+            592.0
+        }
+    }
+    let part = 64u64 * m.hp / std.num.max<u64>(m.max_hp, 1)
+    rect(mut out, x, top - 22.0, 64.0, 9.0, 0x1a1a1au32)
+    rect(mut out, x, top - 22.0, part.to_f32(), 9.0, 0xe0483eu32)
+}
+
+/// Rebuilds `out` in place; after warm-up this does not allocate.
+pub fn build(s: game.sim.State, mut out: Vec<game.art.Tri>) {
+    out.clear()
+    background(mut out)
+    survivor(mut out, s.shot_flash > 0)
+    if s.shot_flash > 0 {
+        let end = 140.0 + s.target_x.to_f32() * 0.89
+        rect(mut out, 195.0, 595.0, std.num.max<f32>(end - 195.0, 0.0), 6.0, 0xfff1a8u32)
+    }
+    for m in s.monsters { if m.alive { monster(mut out, m) } }
+}

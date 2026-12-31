@@ -1,0 +1,11 @@
+namespace game.sound_tests
+
+test "every cue has audible, fading samples" {
+    for cue in [game.sound.Cue.Shot, game.sound.Cue.Kill, game.sound.Cue.Hurt] {
+        let pcm = game.sound.synth(cue)
+        assert pcm.len() > 1000 && pcm.len() % 2 == 0
+        let loud = false
+        for b in pcm { if b != 0 { loud = true } }
+        assert loud
+    }
+}

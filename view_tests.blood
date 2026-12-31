@@ -1,0 +1,50 @@
+namespace game.view_tests
+
+priv fn fresh() -> game.view.App {
+    game.view.App.new(game.save.Loaded { progress: game.sim.Progress {}, source: .Fresh })
+}
+
+priv fn click(mut app: game.view.App, mut w: ui.Scene<game.view.Msg>, mut shell: ui.Window, key: str) {
+    let .Some(r) = w.rect_of(ui.key("root").child(key)) else { assert false; return }
+    let x = r.x + r.w / 2.0
+    let y = r.y + r.h / 2.0
+    w.input_with(mut app, .Down { x, y }, game.view.draw, game.view.on)
+    w.input_with(mut app, .Up { x, y }, game.view.draw, game.view.on)
+    let _ = w.step_with(app, mut shell, ui.OutlineText {}, game.view.draw)
+}
+
+test "layout fits common phone sizes and the buttons work by touch" {
+    for (width, height) in [(360.0f32, 640.0f32), (411.0f32, 891.0f32)] {
+        let app = fresh()
+        let w = ui.Scene.open<game.view.Msg>(64, width, height)
+        w.prefer(.Instant)
+        let shell = ui.Window.headless(.Dark)
+        let _ = w.step_with(app, mut shell, ui.OutlineText {}, game.view.draw)
+        for key in ["field", "start", "upgrade"] {
+            let .Some(r) = w.rect_of(ui.key("root").child(key)) else { assert false; return }
+            assert r.x >= 0.0 && r.x + r.w <= width && r.y + r.h <= height
+        }
+        click(mut app, mut w, mut shell, "start")
+        assert app.sim.phase == .Fighting
+    }
+}
+
+test "a whole wave plays through the app and marks the save dirty" {
+    let app = fresh()
+    game.sim.start_wave(mut app.sim)
+    for _ in 0..3000u64 {
+        let _ = app.tick()
+        if app.sim.phase != .Fighting { break }
+    }
+    assert app.sim.phase == .Cleared && app.dirty
+}
+
+test "building the picture does not allocate during combat" {
+    let app = fresh()
+    game.sim.start_wave(mut app.sim)
+    for _ in 0..game.sim.MAX_LIVE { let _ = game.sim.spawn(mut app.sim, .Ghoul) }
+    let _ = app.tick()
+    let before = std.perf.heap_allocs()
+    for _ in 0..300u64 { let _ = app.tick() }
+    assert std.perf.heap_allocs() == before
+}
